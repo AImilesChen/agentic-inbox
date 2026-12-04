@@ -9,10 +9,8 @@
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
-	"vars": {
-		"DOMAINS": "aicareertest.work",
-		"EMAIL_ADDRESSES": []
-	},
+	// Keep mailbox domains and addresses managed by the production Worker.
+	"keep_vars": true,
 	"send_email": [
 		{
 			"name": "EMAIL",
