@@ -29,17 +29,30 @@ interface EmailIframeProps {
  */
 export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 	const iframeRef = useRef<HTMLIFrameElement>(null);
+	const frameNonce = useRef("");
 	const [height, setHeight] = useState(autoSize ? 100 : 0);
 
-	// Listen for height reports from the sandboxed iframe
+	// Handle requests from the trusted script in the current email frame.
 	const handleMessage = useCallback(
 		(event: MessageEvent) => {
+			if (event.origin !== "null" || event.source !== iframeRef.current?.contentWindow) return;
+			if (!event.data || event.data.nonce !== frameNonce.current) return;
+
+			if (typeof event.data.openLink === "string") {
+				if (!navigator.userActivation.isActive) return;
+				let url: URL;
+				try {
+					url = new URL(event.data.openLink);
+				} catch {
+					return;
+				}
+				if (url.protocol !== "https:" && url.protocol !== "http:") return;
+				if (url.username || url.password) return;
+				window.open(url.href, "_blank", "noopener,noreferrer");
+				return;
+			}
 			if (!autoSize) return;
-			// Only accept messages from our own iframe
-			if (event.source !== iframeRef.current?.contentWindow) return;
 			if (
-				event.data &&
-				typeof event.data === "object" &&
 				event.data.__emailIframeHeight &&
 				typeof event.data.height === "number" &&
 				event.data.height > 0
@@ -66,22 +79,24 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 			FORCE_BODY: true,
 		});
 
+		const nonce = crypto.randomUUID();
+		frameNonce.current = nonce;
 		const padding = autoSize ? "0" : "24px";
 
 		// Height-reporting script: sends body.scrollHeight to the parent.
 		// Runs inside the opaque-origin sandbox so it has zero access to
 		// the parent page — it can only postMessage.
 		const heightScript = autoSize
-			? `<script>
+			? `
 				function reportHeight() {
 					var h = document.body.scrollHeight;
-					if (h > 0) parent.postMessage({ __emailIframeHeight: true, height: h }, "*");
+					if (h > 0) parent.postMessage({ nonce, __emailIframeHeight: true, height: h }, "*");
 				}
 				reportHeight();
 				setTimeout(reportHeight, 50);
 				setTimeout(reportHeight, 150);
 				setTimeout(reportHeight, 400);
-			<\/script>`
+			`
 			: "";
 
 		// Use srcdoc so the iframe is truly sandboxed (no same-origin access).
@@ -91,7 +106,7 @@ export default function EmailIframe({ body, autoSize }: EmailIframeProps) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: cid: https:; script-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: cid: https:; script-src 'nonce-${nonce}';">
 <style>
 * { box-sizing: border-box; }
 html {
@@ -139,7 +154,25 @@ h1, h2, h3 { margin: 8px 0 4px; }
 ul, ol { padding-left: 20px; margin: 4px 0; }
 </style>
 </head>
-<body>${cleanBody}${heightScript}</body>
+<body>${cleanBody}
+<script nonce="${nonce}">
+const nonce = ${JSON.stringify(nonce)};
+// Let the mailbox open external web links from a real click.
+function openExternalLink(event) {
+	if (!event.isTrusted || event.defaultPrevented) return;
+	if (event.button !== (event.type === 'auxclick' ? 1 : 0)) return;
+	const anchor = event.target instanceof Element && event.target.closest('a[href]');
+	if (!anchor) return;
+	const href = anchor.getAttribute('href').trim();
+	if (!/^https?:/i.test(href)) return;
+	event.preventDefault();
+	parent.postMessage({ nonce, openLink: href }, '*');
+}
+document.addEventListener('click', openExternalLink);
+document.addEventListener('auxclick', openExternalLink);
+${heightScript}
+</script>
+</body>
 </html>`;
 	}, [body, autoSize]);
 
